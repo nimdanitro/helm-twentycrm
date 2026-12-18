@@ -31,13 +31,17 @@ spec:
       annotations:
         checksum/config: {{ include (print $.Template.BasePath "/secret.yaml") . | sha256sum }}
     spec:
-      securityContext:
-        fsGroup: 1001
+      # `fsGroup` removed for OpenShift SCC compatibility. OpenShift will
+      # assign an appropriate group or the cluster admin can adjust SCCs.
 
       volumes:
       - name: twentycrm-server-data
         persistentVolumeClaim:
+          {{- if .Values.server.sharedStorage.enabled }}
+          claimName: {{ .Release.Name }}-server-shared-pvc
+          {{- else }}
           claimName: {{ .Release.Name }}-server-pvc
+          {{- end }}
       - name: twentycrm-docker-data
         emptyDir: {}
 
@@ -69,7 +73,11 @@ spec:
           value: "false"
         - name: "MESSAGE_QUEUE_TYPE"
           value: "bull-mq"
-
+        # The server registers the background crons (messaging/calendar sync, ...)
+        # on start via entrypoint.sh. The worker bypasses entrypoint.sh, so if this
+        # is "true" nothing ever registers them and mail/calendar imports stall.
+        - name: DISABLE_CRON_JOBS_REGISTRATION
+          value: "false"
         ports:
         - containerPort: 3000
           name: http-tcp
@@ -81,11 +89,15 @@ spec:
           name: twentycrm-docker-data
         - mountPath: /app/packages/twenty-server/.local-storage
           name: twentycrm-server-data
-        #livenessProbe:
-        #  httpGet:
-        #    path: "/healthz"
-        #    port: 3000
-        #readinessProbe:
-        #  httpGet:
-        #    path: "/healthz"
-        #    port: 3000
+        livenessProbe:
+         initialDelaySeconds: 100
+         failureThreshold: 20
+         httpGet:
+           path: "/healthz"
+           port: 3000
+        readinessProbe:
+         initialDelaySeconds: 100
+         failureThreshold: 20
+         httpGet:
+           path: "/healthz"
+           port: 3000

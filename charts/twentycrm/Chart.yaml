@@ -2,3 +2,8 @@ apiVersion: v1
 description: A Helm chart for https://github.com/twentyhq/twenty
 name: twentycrm
 version: 0.2.0
+
+dependencies:
+  - name: valkey
+    version: 0.9.3
+    repository: https://valkey.io/valkey-helm/

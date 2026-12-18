@@ -21,6 +21,13 @@ server:
   replicas: 1
   storage: 5Gi
   #storageClassName:
+  # ReadWriteMany volume shared by server and worker (needed for STORAGE_TYPE=local
+  # when the worker has to see files written by the server). When enabled it replaces
+  # the ReadWriteOnce volume above, which stays defined so Helm never deletes it.
+  sharedStorage:
+    enabled: false
+    storage: 5Gi
+    #storageClassName:
   resources:
     requests:
       memory: "128Mi"
@@ -55,14 +62,22 @@ externalDb:
   enabled: false
   postgresConnectionString: "postgres://twenty:twenty@host:5432/twenty"
 
-redis:
-  image: redis:latest
+valkey:
+  enabled: true
+  auth:
+    enabled: false
+  replica:
+    enabled: false
+  tls:
+    enabled: false
+  dataStorage:
+    enabled: true
+    requestedSize: 5Gi
+  nameOverride: "redis"
   resources:
     requests:
       memory: "128Mi"
       cpu: "20m"
-
-
 
 ingress:
   enabled: true

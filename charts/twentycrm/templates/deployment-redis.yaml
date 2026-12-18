@@ -1,3 +1,4 @@
+{{- if not .Values.valkey.enabled }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -32,6 +33,7 @@ spec:
       containers:
       - name: twentycrm-redis
         image: {{ .Values.redis.image }}
+        args: ["--maxmemory-policy", "noeviction"]
         imagePullPolicy: Always
         ports:
         - containerPort: 6379
@@ -39,3 +41,4 @@ spec:
           protocol: TCP
         resources:
           {{- toYaml .Values.redis.resources | indent 12 | printf "\n%s" }}
+{{- end }}

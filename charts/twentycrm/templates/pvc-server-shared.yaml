@@ -1,0 +1,22 @@
+{{- if .Values.server.sharedStorage.enabled }}
+# ReadWriteMany volume for STORAGE_TYPE=local, shared by the server and the worker
+# (the worker needs to read/write the same files, e.g. workflow code steps).
+kind: PersistentVolumeClaim
+apiVersion: v1
+metadata:
+  name: {{ .Release.Name }}-server-shared-pvc
+  labels:
+    app: {{ template "name" . }}
+    chart: {{ .Chart.Name }}-{{ .Chart.Version | replace "+" "_" }}
+    release: {{ .Release.Name }}
+    heritage: {{ .Release.Service }}
+spec:
+  accessModes:
+    - "ReadWriteMany"
+  resources:
+    requests:
+      storage: {{ .Values.server.sharedStorage.storage }}
+  {{- with .Values.server.sharedStorage.storageClassName }}
+  storageClassName: {{ . }}
+  {{- end }}
+{{- end }}

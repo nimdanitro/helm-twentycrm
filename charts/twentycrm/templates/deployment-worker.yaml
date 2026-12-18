@@ -31,6 +31,17 @@ spec:
       annotations:
         checksum/config: {{ include (print $.Template.BasePath "/secret.yaml") . | sha256sum }}
     spec:
+      volumes:
+      # With server.sharedStorage.enabled the worker uses the same ReadWriteMany volume
+      # as the server. Otherwise it gets scratch space that is NOT shared with the
+      # server (code steps then fail with "File not found").
+      - name: twentycrm-worker-local-storage
+        {{- if .Values.server.sharedStorage.enabled }}
+        persistentVolumeClaim:
+          claimName: {{ .Release.Name }}-server-shared-pvc
+        {{- else }}
+        emptyDir: {}
+        {{- end }}
       containers:
       - name: twentycrm-worker
         image: {{ .Values.image }}
@@ -48,8 +59,13 @@ spec:
         - name: SIGN_IN_PREFILLED
           value: "true"
         - name: "MESSAGE_QUEUE_TYPE"
-          value: "pg-boss"
+          value: "bull-mq"
+        # Crons are registered by the server (entrypoint.sh); the worker runs
+        # `yarn worker:prod` and never executes the entrypoint.
 
+        volumeMounts:
+        - mountPath: /app/packages/twenty-server/.local-storage
+          name: twentycrm-worker-local-storage
         command:
           - yarn
           - worker:prod
