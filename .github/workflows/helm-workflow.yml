@@ -123,6 +123,7 @@ jobs:
       - name: Package and push
         id: push
         run: |
+          set -euo pipefail
           helm repo add valkey https://valkey.io/valkey-helm/
           helm dependency build "$CHART_DIR"
           helm package "$CHART_DIR" --version "${{ steps.v.outputs.chart }}" --destination "$RUNNER_TEMP"
