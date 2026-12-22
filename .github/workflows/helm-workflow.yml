@@ -1,0 +1,132 @@
+name: Helm Chart
+
+on:
+  push:
+    branches: [master]
+    tags: ["chart-v*"]
+    paths:
+      - "charts/**"
+      - ".github/workflows/helm-workflow.yml"
+  pull_request:
+    paths:
+      - "charts/**"
+      - ".github/workflows/helm-workflow.yml"
+
+permissions:
+  contents: read
+
+# A newer push supersedes an in-flight run on the same ref; never cancel a publish half way.
+concurrency:
+  group: helm-chart-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CHART_DIR: charts/twentycrm
+  CHART_NAME: twentycrm
+  OCI_REGISTRY: ghcr.io/nimdanitro/charts
+
+jobs:
+  lint:
+    name: Lint and render chart
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: chainguard-actions/actions-checkout@37298d8de412b35988dd165ffae45f45b329d365 # v7.0.1
+
+      - name: Build dependencies
+        run: helm dependency build "$CHART_DIR"
+
+      - name: Lint and render
+        run: |
+          helm lint "$CHART_DIR"
+          helm template ci "$CHART_DIR" > /dev/null
+
+  # Pull requests never publish; they only prove the chart packages.
+  package-pr:
+    name: Package chart (pull request, not published)
+    needs: lint
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: chainguard-actions/actions-checkout@37298d8de412b35988dd165ffae45f45b329d365 # v7.0.1
+
+      - name: Package with a PR pre-release version
+        run: |
+          set -euo pipefail
+          helm dependency build "$CHART_DIR"
+          base="$(helm show chart "$CHART_DIR" | sed -n 's/^version: //p')"
+          version="${base}-pr.${{ github.event.pull_request.number }}.${GITHUB_RUN_NUMBER}"
+          helm package "$CHART_DIR" --version "$version" --destination "$RUNNER_TEMP"
+          helm show chart "$RUNNER_TEMP/${CHART_NAME}-${version}.tgz" | grep -E "^version:"
+
+  publish:
+    name: Publish OCI chart
+    needs: lint
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+      id-token: write   # keyless cosign signing
+    steps:
+      - name: Checkout
+        uses: chainguard-actions/actions-checkout@37298d8de412b35988dd165ffae45f45b329d365 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Log in to GitHub Container Registry
+        uses: chainguard-actions/docker-login-action@e866ef65062739486ea6d830a9cd5957df29abea # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # A chart release must be cut from a commit that is on master.
+      - name: Ensure the tag is on master
+        if: startsWith(github.ref, 'refs/tags/chart-v')
+        run: |
+          git fetch --quiet origin master
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/master; then
+            echo "::error::$GITHUB_REF_NAME is not on master; releases are cut from master only"; exit 1
+          fi
+
+      #   chart-v1.2.0 -> chart 1.2.0 (tag must match Chart.yaml)
+      #   master       -> chart 0.0.0-master.<run>.<sha> (pre-release, never matches a release constraint)
+      - name: Resolve version
+        id: v
+        run: |
+          set -euo pipefail
+          file_version="$(helm show chart "$CHART_DIR" | sed -n 's/^version: //p')"
+          if [[ "$GITHUB_REF" == refs/tags/chart-v* ]]; then
+            tag_version="${GITHUB_REF_NAME#chart-v}"
+            if [[ "$tag_version" != "$file_version" ]]; then
+              echo "::error::tag $GITHUB_REF_NAME does not match Chart.yaml version $file_version"; exit 1
+            fi
+            echo "chart=$file_version" >> "$GITHUB_OUTPUT"
+            echo "release=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "chart=0.0.0-master.${GITHUB_RUN_NUMBER}.${GITHUB_SHA::8}" >> "$GITHUB_OUTPUT"
+            echo "release=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Refuse to overwrite a published release
+        if: steps.v.outputs.release == 'true'
+        run: |
+          if docker buildx imagetools inspect "$OCI_REGISTRY/$CHART_NAME:${{ steps.v.outputs.chart }}" > /dev/null 2>&1; then
+            echo "::error::chart ${{ steps.v.outputs.chart }} is already published; bump version in Chart.yaml"; exit 1
+          fi
+
+      - name: Package and push
+        id: push
+        run: |
+          helm dependency build "$CHART_DIR"
+          helm package "$CHART_DIR" --version "${{ steps.v.outputs.chart }}" --destination "$RUNNER_TEMP"
+          helm push "$RUNNER_TEMP/${CHART_NAME}-${{ steps.v.outputs.chart }}.tgz" "oci://$OCI_REGISTRY" 2>&1 | tee "$RUNNER_TEMP/push.log"
+          echo "digest=$(sed -n 's/^Digest: //p' "$RUNNER_TEMP/push.log")" >> "$GITHUB_OUTPUT"
+
+      - name: Install cosign
+        uses: chainguard-actions/sigstore-cosign-installer@57972ee3e5ee4bcdf1eed7ca2d18facb604bf06e # v4.1.4
+
+      - name: Sign the chart (keyless)
+        run: cosign sign --yes "$OCI_REGISTRY/$CHART_NAME@${{ steps.push.outputs.digest }}"
